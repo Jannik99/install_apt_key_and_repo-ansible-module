@@ -1,0 +1,125 @@
+---
+# Integration test. Run as root on a disposable Debian/Ubuntu host or container:
+#   ansible-playbook -i localhost, -c local tests/test.yml
+- name: Test install_apt_key_and_repo
+  hosts: all
+  gather_facts: true
+  vars:
+    pg_key: https://www.postgresql.org/media/keys/ACCC4CF8.asc
+    pg_repo: https://apt.postgresql.org/pub/repos/apt
+    pg_suite: "{{ ansible_facts['distribution_release'] }}-pgdg"
+  tasks:
+    - name: Add repository in check mode
+      install_apt_key_and_repo:
+        name: pgdg
+        key_url: "{{ pg_key }}"
+        repo_url: "{{ pg_repo }}"
+        suite: "{{ pg_suite }}"
+      check_mode: true
+      register: check
+
+    - name: Nothing was written in check mode
+      ansible.builtin.stat:
+        path: /etc/apt/sources.list.d/pgdg.sources
+      register: check_stat
+
+    - name: Assert check mode
+      ansible.builtin.assert:
+        that:
+          - check is changed
+          - not check_stat.stat.exists
+
+    - name: Add repository
+      install_apt_key_and_repo:
+        name: pgdg
+        key_url: "{{ pg_key }}"
+        repo_url: "{{ pg_repo }}"
+        suite: "{{ pg_suite }}"
+      register: first
+
+    - name: Add repository again
+      install_apt_key_and_repo:
+        name: pgdg
+        key_url: "{{ pg_key }}"
+        repo_url: "{{ pg_repo }}"
+        suite: "{{ pg_suite }}"
+      register: second
+
+    - name: Package from the new repository is visible
+      ansible.builtin.command: apt-cache policy postgresql-client
+      register: policy
+      changed_when: false
+
+    - name: Assert install and idempotence
+      ansible.builtin.assert:
+        that:
+          - first is changed
+          - first.cache_updated
+          - first.key_path == '/etc/apt/keyrings/pgdg.asc'
+          - second is not changed
+          - not second.cache_updated
+          - "'apt.postgresql.org' in policy.stdout"
+
+    - name: Switch to one-line format
+      install_apt_key_and_repo:
+        name: pgdg
+        key_url: "{{ pg_key }}"
+        repo_url: "{{ pg_repo }}"
+        suite: "{{ pg_suite }}"
+        format: one_line
+        update_cache: false
+      register: oneline
+
+    - name: Assert format switch
+      ansible.builtin.assert:
+        that:
+          - oneline is changed
+          - oneline.removed_files == ['/etc/apt/sources.list.d/pgdg.sources']
+          - "'signed-by=/etc/apt/keyrings/pgdg.asc' in oneline.source_content"
+
+    - name: Old v1 parameters still work
+      install_apt_key_and_repo:
+        repo_name: pgdg
+        key_url: "{{ pg_key }}"
+        repo_url: "{{ pg_repo }}"
+        distribution_codename: "{{ ansible_facts['distribution_release'] }}"
+        format: one_line
+        update_cache: false
+      register: legacy
+
+    - name: Assert legacy parameters
+      ansible.builtin.assert:
+        that:
+          - legacy is not changed
+
+    - name: Wrong key URL gives a clear error
+      install_apt_key_and_repo:
+        name: broken
+        key_url: https://www.postgresql.org/
+        repo_url: "{{ pg_repo }}"
+      register: bad_key
+      ignore_errors: true
+
+    - name: Assert error message
+      ansible.builtin.assert:
+        that:
+          - bad_key is failed
+          - "'not an OpenPGP public key' in bad_key.msg"
+
+    - name: Remove repository
+      install_apt_key_and_repo:
+        name: pgdg
+        state: absent
+      register: removed
+
+    - name: Remove repository again
+      install_apt_key_and_repo:
+        name: pgdg
+        state: absent
+      register: removed_again
+
+    - name: Assert removal
+      ansible.builtin.assert:
+        that:
+          - removed is changed
+          - removed_again is not changed
